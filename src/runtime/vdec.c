@@ -610,6 +610,16 @@ static uint32_t hk_event(void **out, void *t)
     return d ? 0 : O2N_VD_RC_BAD_ARG;
 }
 
+/* SDK 23+: Get*DecoderSubmissionReadyEvent(dec) returns SystemEventType* directly. */
+static void *hk_event_v2(void *t)
+{
+    o2n_spin_lock(&g_vd.lk);
+    VdDec *d = dec_of(t);
+    void *ev = d ? d->event : NULL;
+    o2n_spin_unlock(&g_vd.lk);
+    return ev;
+}
+
 /* One packet: copied into the decoder's queue, and the call returns, as the
    SDK's does. A refusal (O2N_VD_RC_BUSY) is the decoder's defined answer;
    nn::movie's player turns it into its own retry code. */
@@ -769,6 +779,13 @@ static uint32_t hk_pool_size(uint64_t *size, uint64_t *align, const VdPref *p, u
     return 0;
 }
 
+static uint32_t hk_pool_init(void *t, void *mem, uint64_t size, const VdPref *p, uint32_t n,
+                             uint32_t mode);
+static uint32_t hk_pool_init_v2(void *t, void *mem, uint64_t size, const VdPref *p, uint32_t n)
+{
+    uint32_t rc = hk_pool_init(t, mem, size, p, n, 0);
+    return rc;
+}
 static uint32_t hk_pool_init(void *t, void *mem, uint64_t size, const VdPref *p, uint32_t n,
                              uint32_t mode)
 {
@@ -1185,17 +1202,17 @@ static void hk_spt_destroy(void *e)
     X("_ZN2nn5codec15StartVp9DecoderEPNS0_14Vp9DecoderTypeE", hk_start, false) \
     X("_ZN2nn5codec18FinalizeVp9DecoderEPNS0_14Vp9DecoderTypeE", hk_fin, false) \
     X("_ZN2nn5codec20InitializeVp9DecoderEPNS0_14Vp9DecoderTypeEPvmmttjNS0_23VideoDecod" \
-      "erInputFormatENS0_24VideoDecoderOutputFormatE", hk_init_vp9_work, false) \
+      "erInputFormatENS0_24VideoDecoderOutputFormatE", hk_init_vp9_work, true) \
     X("_ZN2nn5codec20InitializeVp9DecoderEPNS0_14Vp9DecoderTypeEmttjNS0_23VideoDecoderI" \
-      "nputFormatENS0_24VideoDecoderOutputFormatE", hk_init_vp9, false) \
+      "nputFormatENS0_24VideoDecoderOutputFormatE", hk_init_vp9, true) \
     X("_ZN2nn5codec24FinalizeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTyp" \
       "eE", hk_pool_fin, false) \
     X("_ZN2nn5codec24RegisterVp9DecoderBufferEPNS0_14Vp9DecoderTypeEjPNS0_25VideoDecode" \
       "rImagePoolTypeEj", hk_reg, false) \
     X("_ZN2nn5codec25MakeDecodeImagePreferenceEttNS0_24VideoDecoderOutputFormatENS0_9Co" \
-      "decModeE", hk_pref, false) \
+      "decModeE", hk_pref, true) \
     X("_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKN" \
-      "S0_27VideoDecoderImagePreferenceEjNS0_9CodecModeE", hk_pool_init, false) \
+      "S0_27VideoDecoderImagePreferenceEjNS0_9CodecModeE", hk_pool_init, true) \
     X("_ZN2nn5codec26ReadDecoderOutputImageNv12EPKNS0_25VideoDecoderImagePoolTypeEjtttt" \
       "PvmmS4_mm", hk_read_nv12, false) \
     X("_ZN2nn5codec26UnregisterVp9DecoderBufferEPNS0_14Vp9DecoderTypeEj", hk_unreg, false) \
@@ -1203,13 +1220,13 @@ static void hk_spt_destroy(void *e)
       "anEb", hk_submit, false) \
     X("_ZN2nn5codec29AcquireVp9DecoderOutputBufferEPjPNS_2gs16NativeSyncHandleEPNS0_14V" \
       "p9DecoderTypeE", hk_acquire, false) \
-    X("_ZN2nn5codec29CalculateVp9DecoderWorkBufferEPmS1_mtt", hk_work, false) \
+    X("_ZN2nn5codec29CalculateVp9DecoderWorkBufferEPmS1_mtt", hk_work, true) \
     X("_ZN2nn5codec29ReleaseVp9DecoderOutputBufferEPNS0_14Vp9DecoderTypeEjNS_2gs16Nativ" \
       "eSyncHandleE", hk_release, false) \
     X("_ZN2nn5codec31CalculateDecoderImagePoolBufferEPmS1_RKNS0_27VideoDecoderImagePref" \
       "erenceEj", hk_pool_size, false) \
     X("_ZN2nn5codec33GetVp9DecoderSubmissionReadyEventEPPNS_2os15SystemEventTypeEPNS0_1" \
-      "4Vp9DecoderTypeE", hk_event, false) \
+      "4Vp9DecoderTypeE", hk_event, true) \
     X("_ZN2nn5codec35GetVp9DecoderOutputBufferPropertiesEPtS1_S1_S1_PNS_8TimeSpanEPbPNS" \
       "0_14Vp9DecoderTypeEj", hk_props, false) \
     X("_ZN2nn5codec5video10InitializeEv", hk_video_init, false) \
@@ -1316,6 +1333,38 @@ static void hk_spt_destroy(void *e)
       "S0_18EncryptionPropertyEPKvmNS_8TimeSpanEb", hk_submit_encrypted, true) \
     X("_ZN2nn6syncpt3sdk21TryWaitSyncPointEventEPKNS1_18SyncPointEventTypeE" \
       "", hk_spt_trywait, true) \
+    X("_ZN2nn5codec25MakeDecodeImagePreferenceEttNS0_24VideoDecoderOutputFormatENS0_15I" \
+      "mageTilingModeE", hk_pref, true) \
+    X("_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKN" \
+      "S0_27VideoDecoderImagePreferenceEj", hk_pool_init_v2, true) \
+    X("_ZN2nn5codec33GetVp9DecoderSubmissionReadyEventEPNS0_14Vp9DecoderTypeE", hk_event_v2, true) \
+    X("_ZN2nn5codec33GetVp8DecoderSubmissionReadyEventEPNS0_14Vp8DecoderTypeE", hk_event_v2, true) \
+    X("_ZN2nn5codec33GetAv1DecoderSubmissionReadyEventEPNS0_14Av1DecoderTypeE", hk_event_v2, true) \
+    X("_ZN2nn5codec34GetH264DecoderSubmissionReadyEventEPNS0_15H264DecoderTypeE", hk_event_v2, true) \
+    X("_ZN2nn5codec36InitializeVp9DecoderByTransferMemoryEPNS0_14Vp9DecoderTypeEPvmmttjN" \
+      "S0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOu" \
+      "tputModeE", hk_init_vp9_work, true) \
+    X("_ZN2nn5codec34InitializeVp9DecoderByRemoteMemoryEPNS0_14Vp9DecoderTypeEmttjNS0_23" \
+      "VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputM" \
+      "odeE", hk_init_vp9, true) \
+    X("_ZN2nn5codec36InitializeVp8DecoderByTransferMemoryEPNS0_14Vp8DecoderTypeEPvmmttjN" \
+      "S0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOu" \
+      "tputModeE", hk_init_vp8_work, true) \
+    X("_ZN2nn5codec34InitializeVp8DecoderByRemoteMemoryEPNS0_14Vp8DecoderTypeEmttjNS0_23" \
+      "VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputM" \
+      "odeE", hk_init_vp8, true) \
+    X("_ZN2nn5codec36InitializeAv1DecoderByTransferMemoryEPNS0_14Av1DecoderTypeEPvmmttjN" \
+      "S0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOu" \
+      "tputModeE", hk_init_unsupported, true) \
+    X("_ZN2nn5codec34InitializeAv1DecoderByRemoteMemoryEPNS0_14Av1DecoderTypeEmttjNS0_23" \
+      "VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputM" \
+      "odeE", hk_init_unsupported, true) \
+    X("_ZN2nn5codec37InitializeH264DecoderByTransferMemoryEPNS0_15H264DecoderTypeEPvmmtt" \
+      "jNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoder" \
+      "OutputModeEPKvm", hk_init_unsupported, true) \
+    X("_ZN2nn5codec35InitializeH264DecoderByRemoteMemoryEPNS0_15H264DecoderTypeEmttjNS0_" \
+      "23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutpu" \
+      "tModeEPKvm", hk_init_unsupported, true) \
 
 
 #define X_DEF(n, f, o) {n, FN(f)},

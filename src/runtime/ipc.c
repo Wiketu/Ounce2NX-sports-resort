@@ -224,7 +224,7 @@ typedef struct {
     uint16_t aliases;
 } Sess;
 
-enum { SESS_PLAIN = 0, SESS_AUD, SESS_RO, SESS_PL, SESS_FS, SESS_AOC };
+enum { SESS_PLAIN = 0, SESS_AUD, SESS_RO, SESS_PL, SESS_FS, SESS_AOC, SESS_CHAT };
 
 /* Domain objects whose interface is known: roots of known services, the
    objects known getters returned, and the runtime's local objects. Keyed by
@@ -795,6 +795,15 @@ int o2n_ipc_translate(O2nIpcCall *c, void *msg, size_t cap)
 {
     if (c->sm_get && o2n_strcmp(c->sm_name, "aud:u") == 0) {
         sm_rename(c, msg, cap);
+        return -1;
+    }
+    if (c->sm_get && o2n_strcmp(c->sm_name, "chat:u") == 0) {
+        O2nIpcMsg m;
+        if (o2n_ipc_parse(msg, cap, O2N_IPC_REQUEST, &m) == 0 && m.payload && m.payload_size >= 8) {
+            uint8_t *name = (uint8_t *)msg + (m.payload - (const uint8_t *)msg);
+            o2n_memcpy(name, "time:u\0\0", 8);
+            O2N_INFO("ipc sm: \"chat:u\" is Switch 2 GameChat; stubbing session via time:u");
+        }
         return -1;
     }
     aud_revision(c, msg, cap);
@@ -2968,6 +2977,25 @@ bool o2n_ipc_local(O2nIpcCall *c, void *msg, size_t cap, uint32_t *close_out, ui
             return aoc_command(c, msg, cap);
         }
     }
+    if (kind == SESS_CHAT) {
+        if (c->req.control) {
+            return false;
+        }
+        O2N_INFO("ipc %s cmd %u (domain %u, dcmd %u, obj %u): stubbed -> 0", c->name, c->req.cmd,
+                 c->req.domain, c->req.domain_cmd, c->req.object_id);
+        uint8_t zeros[32] = {0};
+        if (c->req.domain) {
+            if (c->req.domain_cmd == 2) {
+                return write_reply(msg, cap, 0, NULL, 0, NULL, 0);
+            }
+            if (c->req.cmd == 0 && c->req.object_id != 0x4f320050u) {
+                uint32_t out_obj = 0x4f320050u;
+                return write_reply(msg, cap, 0, NULL, 0, &out_obj, 1);
+            }
+            return write_reply(msg, cap, 0, zeros, sizeof(zeros), NULL, 0);
+        }
+        return write_plain_reply(msg, cap, 0, zeros, sizeof(zeros), NULL, 0);
+    }
     if (kind == SESS_AUD) {
         if (c->req.control) {
             if (c->req.cmd == 0 && first_seen(O2N_IF_NONE, 0, 6)) {
@@ -3085,7 +3113,31 @@ bool o2n_ipc_local(O2nIpcCall *c, void *msg, size_t cap, uint32_t *close_out, ui
                 return false;
             }
             O2nIface child = o2n_iface_child(iface, cmd);
-            if (child != O2N_IF_NONE && o2n_iface_local(child)) {
+            if (iface == O2N_IF_AM_SELF && cmd == 2400) {
+                /* Switch 1 has no RTC screen-sharing audio capture feature;
+                   accepting this optional enable/disable request has no
+                   guest-visible effect beyond allowing normal startup. */
+                result = 0;
+                if (first_seen(iface, cmd, 6)) {
+                    O2N_INFO("ipc %s.%u ISelfController command 2400 "
+                             "SetRtcScreenSharingAudioEnabled: no-op on "
+                             "Switch 1 (feature unavailable)",
+                             c->name, id);
+                }
+            } else if (iface == O2N_IF_AM_APP_FUNCS && cmd == 321) {
+                /* Switch 1 has no equivalent per-application GPU time-slice
+                   boost. Accept the advisory request as a no-op without
+                   claiming that the boost was applied. Command shape and
+                   Switch 2 classification: Lichii AM handler, commit
+                   60ef6d2750; name/version: Nintendo Switch Brew. */
+                result = 0;
+                if (first_seen(iface, cmd, 6)) {
+                    O2N_INFO("ipc %s.%u IApplicationFunctions command 321 "
+                             "SetGpuTimeSliceBoostDueToApplication: no-op on "
+                             "Switch 1 (no equivalent GPU time-slice boost)",
+                             c->name, id);
+                }
+            } else if (child != O2N_IF_NONE && o2n_iface_local(child)) {
                 out_obj = local_id_new();
                 result = 0;
                 O2N_INFO("ipc %s.%u %s command %u (Switch 2 only): local %s object 0x%x", c->name,
@@ -3233,6 +3285,8 @@ void o2n_ipc_end(O2nIpcCall *c, uint32_t kernel_rc, void *msg, size_t cap, int t
                 sess_set_kind(h, SESS_FS);
             } else if (o2n_strcmp(c->sm_name, "aoc:u") == 0 && dlc_served()) {
                 sess_set_kind(h, SESS_AOC);
+            } else if (o2n_strcmp(c->sm_name, "chat:u") == 0) {
+                sess_set_kind(h, SESS_CHAT);
             }
         } else if (!resp.domain) {
             char sub[O2N_IPC_NAME_MAX];

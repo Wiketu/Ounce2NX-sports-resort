@@ -6443,6 +6443,7 @@ static bool ev_wait_ahead(const QueueRing *r)
     return r->ev_list && r->seq - s <= PROG_N && list_passed(r, s) != 1;
 }
 
+
 static void ring_take(NvnQueueHost *q, QueueRing *r)
 {
     uint32_t s = r->slice;
@@ -13681,6 +13682,7 @@ typedef struct {
 } EvSeen;
 static EvSeen g_ev_seen[NVN_MAX_QUEUES][2];
 
+
 /* NVN event signals and waits: GPU semaphores on the event's word. */
 static void event_op(NvnQueueHost *q, const RecEvent *r)
 {
@@ -13696,12 +13698,38 @@ static void event_op(NvnQueueHost *q, const RecEvent *r)
     if (qi < NVN_MAX_QUEUES) {
         g_ev_seen[qi][!r->wait] = (EvSeen){r->gpu, q->records, r->value, r->mode};
     }
+    static uint64_t ev_reset_addrs[32];
+    static uint32_t ev_reset_n;
+    if (!r->wait && r->value == 0xFFFFFFFFu) {
+        bool seen = false;
+        for (uint32_t i = 0; i < ev_reset_n; i++) {
+            if (ev_reset_addrs[i] == r->gpu) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen && ev_reset_n < 32) {
+            ev_reset_addrs[ev_reset_n++] = r->gpu;
+        }
+    }
     DkVariable v;
     dkVariableInitialize(&v, mb, off);
     if (r->wait) {
         q->ev_wait |= 1;
-        /* NVNeventWaitMode: 0 equal, 1 greater or equal (with wrap). */
-        dkCmdBufWaitVariable(q->cb, &v, r->mode ? DkVarCompareOp_Sequential : DkVarCompareOp_Equal,
+        bool use_equal = false;
+        if (!r->mode) {
+            for (uint32_t i = 0; i < ev_reset_n; i++) {
+                if (ev_reset_addrs[i] == r->gpu) {
+                    use_equal = true;
+                    break;
+                }
+            }
+        }
+        /* Use Sequential (>= wrap) unless this event uses 0xFFFFFFFF resets, so a
+           monotonic counter that advances before another queue gets scheduled on X1
+           never deadlocks an Equal wait. */
+        dkCmdBufWaitVariable(q->cb, &v,
+                             use_equal ? DkVarCompareOp_Equal : DkVarCompareOp_Sequential,
                              r->value);
     } else {
         /* NVNeventSignalMode: 0 write, 1 add; NVNeventSignalLocation: top,
@@ -22434,6 +22462,7 @@ void o2n_nvn_hang_report(void)
     }
 }
 
+
 /* Before each submit: whether the queue's channel has signalled its error
    event, without clearing it (deko3d reads it only when a kickoff fails).
    The first submit that finds it set brackets the work that failed. */
@@ -23121,22 +23150,28 @@ static uint32_t texels(uint32_t slot, bool read, const NvnView *view, const NvnC
     DkCopyBuf b = {dkMemBlockGetGpuAddr(g_texel_mb), 0, 0}; /* packed rows */
     DkImageRect r = rect(rg);
     r.z += view_slice(&t);
-    if (read && texel_queue()) {
+    if (texel_queue()) {
         dkCmdBufClear(g_texel_cb); /* back to the start of its memory */
-        dkCmdBufCopyImageToBuffer(g_texel_cb, &v, &r, &b, 0);
+        if (read) {
+            dkCmdBufCopyImageToBuffer(g_texel_cb, &v, &r, &b, 0);
+        } else {
+            dkCmdBufCopyBufferToImage(g_texel_cb, &b, &v, &r, 0);
+        }
         dkQueueSubmitCommands(g_texel_q, dkCmdBufFinishList(g_texel_cb));
         dkQueueWaitIdle(g_texel_q);
         if (dkQueueIsInErrorState(g_texel_q)) {
             g_texel_q_bad = true;
-            O2N_ERR("NVN: the texel read queue failed (a GPU fault) copying texture %u: this "
-                    "read fails, later ones go on the first game queue",
-                    slot);
+            O2N_ERR("NVN: the texel queue failed (a GPU fault) copying texture %u (%s): this "
+                    "op fails, later ones go on the first game queue",
+                    slot, read ? "read" : "write");
             return k_fail;
         }
-        memcpy(dst, stg, total);
-        if (raw && raw_src && raw_len) {
-            armDCacheFlush((void *)(uintptr_t)raw_src, raw_len); /* if the pool is CPU-cached */
-            memcpy(raw, (const void *)(uintptr_t)raw_src, raw_len);
+        if (read) {
+            memcpy(dst, stg, total);
+            if (raw && raw_src && raw_len) {
+                armDCacheFlush((void *)(uintptr_t)raw_src, raw_len); /* if the pool is CPU-cached */
+                memcpy(raw, (const void *)(uintptr_t)raw_src, raw_len);
+            }
         }
         return 0;
     }

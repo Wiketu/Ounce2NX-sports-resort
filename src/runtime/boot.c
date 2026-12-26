@@ -1017,6 +1017,7 @@ static void run_wd_main(void *arg)
                 svcSleepThread(1000000000LL);
                 svcExitProcess();
             }
+            o2n_logfile_pump();
             continue;
         }
         told = true;
@@ -2007,24 +2008,33 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         virtmemLock();
         g_b.dst = o2n_loader_find(g_b.lay.total_size, CODE_GUARD, 0, 0);
         int wrc = g_b.dst ? 0 : -1;
-        O2nRewriteTarget t = {
+        O2nRewriteTarget t_lo = {
+            .patch = (uint32_t *)(uintptr_t)(g_b.src + 0x1000),
+            .patch_cap = (0x200000 - 0x1000) / 4,
+            .patch_addr = g_b.dst + 0x1000,
+        };
+        O2nRewriteTarget t_hi = {
             .patch = (uint32_t *)(uintptr_t)(g_b.src + g_b.lay.patch_offset),
             .patch_cap = g_b.lay.patch_size / 4,
             .patch_addr = g_b.dst + g_b.lay.patch_offset,
         };
         for (uint32_t m = 0; m < g_b.lay.count && wrc == 0; m++) {
             const O2nModuleLayout *ml = &g_b.lay.mod[m];
+            O2nRewriteTarget *tp = (m < 2) ? &t_lo : &t_hi;
+            O2nRewriteTarget t = *tp;
             t.text = (uint32_t *)(uintptr_t)(g_b.src + ml->offset);
             t.text_words = ml->hdr.seg[0].size / 4;
             t.text_addr = g_b.dst + ml->offset;
             O2nRewriteStats st;
             wrc = o2n_rewrite_apply(&t, &g_b.opt, &st, rerr, sizeof(rerr));
+            tp->patch_used = t.patch_used;
             if (wrc != 0) {
                 char tmp[160];
                 snprintf(tmp, sizeof(tmp), "%s: %s", ml->name, rerr);
                 strcpy(rerr, tmp);
             }
         }
+        O2nRewriteTarget t = t_hi;
         /* The SDK functions the nn::nifm profile hook calls (s2only.c). */
         if (wrc == 0) {
             O2nS2Nifm nifm = {find_sym(O2N_S2_NIFM_GENERAL_SERVICE, false),
@@ -2219,24 +2229,30 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         uint32_t *cave = NULL;
         uint64_t cave_addr = 0;
         if (wrc == 0 && cave_bytes) {
-            t.patch_used = O2N_ALIGN_UP(t.patch_used, 4);
-            if (t.patch_used + cave_bytes / 4 > t.patch_cap) {
+            O2nRewriteTarget *ct = &t;
+            if (t_lo.patch_cap &&
+                O2N_ALIGN_UP(t_lo.patch_used, 4) + cave_bytes / 4 <= t_lo.patch_cap) {
+                ct = &t_lo;
+            }
+            ct->patch_used = O2N_ALIGN_UP(ct->patch_used, 4);
+            if (ct->patch_used + cave_bytes / 4 > ct->patch_cap) {
                 o2n_snprintf(rerr, sizeof(rerr), "no room in the patch area for the cave (0x%x "
                              "bytes)", cave_bytes);
                 wrc = -1;
             } else {
-                cave = t.patch + t.patch_used;
-                cave_addr = t.patch_addr + t.patch_used * 4;
+                cave = ct->patch + ct->patch_used;
+                cave_addr = ct->patch_addr + ct->patch_used * 4;
                 g_b.cave = cave_addr;
                 g_b.cave_size = cave_bytes;
                 memset(cave, 0, cave_bytes);
-                O2N_INFO("patch cave: 0x%x bytes at patch+0x%lx", cave_bytes,
-                         (unsigned long)(t.patch_used * 4));
+                O2N_INFO("patch cave: 0x%x bytes at %s+0x%lx", cave_bytes,
+                         ct == &t_lo ? "patch-lo" : "patch",
+                         (unsigned long)(ct->patch_used * 4));
                 if (gi->code.count) {
                     O2N_INFO("patch cave: %u word(s) from code lines, %u branch(es)",
                              gi->code.count, gi->code.branch_count);
                 }
-                t.patch_used += cave_bytes / 4;
+                ct->patch_used += cave_bytes / 4;
             }
         }
         /* The log reaches the card at each step from here to the game's
@@ -2362,6 +2378,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         O2N_INFO("mapped %-8s at 0x%lx", ml->name, (unsigned long)(g_b.dst + ml->offset));
     }
     o2n_logfile_pump();
+    svcSetProcessMemoryPermission(self, g_b.dst, 0x200000, Perm_Rx);
     rc = svcSetProcessMemoryPermission(self, g_b.dst + g_b.lay.patch_offset, g_b.lay.patch_size,
                                        Perm_Rx);
     if (R_FAILED(rc)) {
@@ -2848,7 +2865,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         gm->start = g_b.dst + g_b.lay.mod[m].offset;
         gm->end = gm->start + g_b.lay.mod[m].size;
     }
-    g_o2n_gate.modules_start = g_b.dst;
+    g_o2n_gate.modules_start = g_b.dst + g_b.lay.mod[0].offset;
     g_o2n_gate.modules_end = g_b.dst + g_b.lay.patch_offset;
     O2nGateModule *hid = g_o2n_gate.hidden;
     o2n_strlcpy(hid[0].name, "o2n", sizeof(hid[0].name));
@@ -2860,7 +2877,10 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     o2n_strlcpy(hid[2].name, "o2n-heap", sizeof(hid[2].name));
     hid[2].start = o2n_heap_base();
     hid[2].end = hid[2].start + O2N_LAUNCHER_HEAP + g_b.extra;
-    g_o2n_gate.hidden_count = 3;
+    o2n_strlcpy(hid[3].name, "patch-lo", sizeof(hid[3].name));
+    hid[3].start = g_b.dst;
+    hid[3].end = g_b.dst + g_b.lay.mod[0].offset;
+    g_o2n_gate.hidden_count = 4;
     g_o2n_gate.cave_start = g_b.cave;
     g_o2n_gate.cave_end = g_b.cave + g_b.cave_size;
     g_o2n_gate.heap_base = o2n_heap_base();
@@ -2873,6 +2893,33 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
              g_b.stack_dst, (unsigned long)g_o2n_gate.heap_reserve);
     log_memory("after map");
     log_heap_layout(g_o2n_gate.heap_reserve);
+    {
+        u64 own_tid = 0;
+        svcGetInfo(&own_tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+        if (own_tid) {
+            FsSaveDataAttribute sattr;
+            memset(&sattr, 0, sizeof(sattr));
+            sattr.application_id = own_tid;
+            sattr.save_data_type = FsSaveDataType_Device;
+            FsSaveDataCreationInfo scinfo;
+            memset(&scinfo, 0, sizeof(scinfo));
+            scinfo.save_data_size = 0x4000000;
+            scinfo.journal_size = 0x1000000;
+            scinfo.available_size = 0x4000;
+            scinfo.owner_id = own_tid;
+            scinfo.save_data_space_id = FsSaveDataSpaceId_User;
+            FsSaveDataMetaInfo smeta;
+            memset(&smeta, 0, sizeof(smeta));
+            Result crc = fsCreateSaveDataFileSystem(&sattr, &scinfo, &smeta);
+            FsFileSystem testfs;
+            Result orc = fsOpen_DeviceSaveData(&testfs, 0);
+            if (R_SUCCEEDED(orc)) {
+                fsFsClose(&testfs);
+            }
+            O2N_INFO("device save ensure (tid %016lx): create 0x%x, open 0x%x",
+                     (unsigned long)own_tid, crc, orc);
+        }
+    }
     o2n_logfile_pump();
 
     if (cfg->boot_stop == O2N_STOP_MAP) {

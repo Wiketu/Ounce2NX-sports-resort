@@ -1472,7 +1472,7 @@ static void pkg_copy(uint64_t dst, size_t n)
  * again as zero). Its entries keep where its storage starts (base, and the
  * table's cpu), so a texture made over the same storage still meets them. */
 
-#define RAW_MAX 4096u
+#define RAW_MAX 16384u
 #define RAW_LOG_FIRST 8u
 #define RAW_LOG_MORE 32u /* lines for rarer events (raw_init, raw_flush) */
 
@@ -2120,7 +2120,7 @@ static void raw_summary(bool final)
  * more. Textures shaders may store to or the video decoder writes get no
  * pending pages. */
 
-#define NOCPU_MAX 4096u
+#define NOCPU_MAX 16384u
 #define NOCPU_PEND_MAX 512u
 #define NOCPU_PEND_WORDS 8192u    /* 64-bit words of page bits: 512 Ki pages */
 #define NOCPU_PEND_SWEEPS 4096u   /* submits a texture with no new data is probed */

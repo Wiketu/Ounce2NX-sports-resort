@@ -210,6 +210,11 @@ def fix_nacp(path, tid, prof):
         if top < size:
             die("%s_max 0x%x is less than %s 0x%x" % (key, top, key, size))
         struct.pack_into("<q", nacp, field[key + "_max"], top)
+    # Enable Device Save Data (0x3090/0x3098/0x3158/0x3160) for games using nn::fs::MountDeviceSaveData
+    struct.pack_into("<q", nacp, 0x3090, 0x4000000)   # DeviceSaveDataSize (64 MiB)
+    struct.pack_into("<q", nacp, 0x3098, 0x1000000)   # DeviceSaveDataJournalSize (16 MiB)
+    struct.pack_into("<q", nacp, 0x3158, 0x10000000)  # DeviceSaveDataSizeMax (256 MiB)
+    struct.pack_into("<q", nacp, 0x3160, 0x4000000)   # DeviceSaveDataJournalSizeMax (64 MiB)
     struct.pack_into("<I", nacp, NACP_SUPPORTED_LANGUAGES, (1 << NACP_LANGUAGES) - 1)
     entry = bytes(nacp[:NACP_LANGUAGE_ENTRY])
     for i in range(1, NACP_LANGUAGES):
@@ -515,7 +520,13 @@ def cmd_pack(args):
         if why:
             die("icon %s is %s; convert it, for example: magick <in> -resize 256x256^ -gravity "
                 "center -extent 256x256 -strip -interlace none -quality 92 <out>.jpg" % (icon, why))
-        shutil.copyfile(icon, os.path.join(work, "control", "icon_AmericanEnglish.dat"))
+        for _lang in (
+            "AmericanEnglish", "BritishEnglish", "Japanese", "French", "German",
+            "LatinAmericanSpanish", "Spanish", "Italian", "Dutch", "CanadianFrench",
+            "Portuguese", "Russian", "Korean", "TraditionalChinese",
+            "SimplifiedChinese", "BrazilianPortuguese",
+        ):
+            shutil.copyfile(icon, os.path.join(work, "control", f"icon_{_lang}.dat"))
 
     print("pack-game: packing %s (title %016x)" % (prof["name"], tid))
     keydir = tempfile.mkdtemp(prefix="o2n-keys-")

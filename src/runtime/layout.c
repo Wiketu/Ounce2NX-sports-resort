@@ -7,7 +7,7 @@ void o2n_layout_add(O2nArenaLayout *l, const char *name, const O2nNsoHeader *hdr
     if (l->count >= O2N_MAX_MODULES) {
         return;
     }
-    uint64_t off = 0;
+    uint64_t off = 0x200000;
     if (l->count) {
         const O2nModuleLayout *p = &l->mod[l->count - 1];
         off = p->offset + p->size;
