@@ -36,11 +36,12 @@ Supported `--lang` values include `all`, `es-ES`, `es-419`, `en-US`, `en-GB`, `f
 ```ini
 render = 768x432
 dynamic = on
-dynamic_floor = 480x270
+dynamic_floor = 512x288
 upscaling = bilinear
 texture_size = 128
 fps_limit = 30
 ram_compression = on
+diagnostics = off
 ```
 
-> **Performance note:** Like *Donkey Kong Bananza*, overclocking via `sys-clk` (CPU `1785 MHz`, GPU `768-921 MHz`, MEM `1600+ MHz`) or docked mode (`768 MHz` GPU) is strongly recommended to hold locked 30 FPS at `768x432`. In stock handheld (`460 MHz` GPU), enable `dynamic = on` with `dynamic_floor = 480x270` (or `576x324`).
+> **Performance note:** Like *Donkey Kong Bananza*, overclocking via `sys-clk` (CPU `1785 MHz`, GPU `768-921 MHz`, MEM `1600+ MHz`) or docked mode (`768 MHz` GPU) is strongly recommended to hold locked 30 FPS at `768x432`. In stock handheld (`460 MHz` GPU), enable `dynamic = on` with `dynamic_floor = 512x288` (or `576x324`).
